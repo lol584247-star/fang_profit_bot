@@ -14,7 +14,7 @@ OWNER_ID = int(os.getenv("OWNER_ID", "6996438891"))
 CHANNEL_ID = -1005915231902 
 
 DB_PATH = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "/tmp")
-DB_FILE = os.path.join(DB_PATH, "fang_profit.db") # Изменил название файла базы
+DB_FILE = os.path.join(DB_PATH, "fang_profit.db")
 PHOTO_URL = "https://i.ibb.co/v4CJ7kF3/8836aa22-bd82-41e0-85a9-8afc20f046ec.webp"
 
 bot = Bot(token=BOT_TOKEN)
@@ -116,8 +116,9 @@ async def process_nft_link(message: Message, state: FSMContext):
     uid = message.from_user.id
     link = message.text.strip()
     
-    if not link.startswith("http"):
-        await message.answer("Неверная форма заявки. Пришлите корректную ссылку.")
+    # ИСПРАВЛЕНИЕ: Теперь бот принимает ссылки, начинающиеся и на http, и на t.me
+    if not (link.startswith("http") or link.startswith("t.me")):
+        await message.answer("Неверная форма заявки. Пришлите корректную ссылку (например, начинающуюся с https:// или t.me/).")
         return
 
     await state.update_data(nft_links=link)
