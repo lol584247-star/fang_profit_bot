@@ -33,7 +33,8 @@ cur.execute("""CREATE TABLE IF NOT EXISTS applications (
     nft_links TEXT,
     wallet TEXT,
     status TEXT,
-    photos TEXT
+    nft_photos TEXT,
+    chat_photos TEXT
 )""")
 cur.execute("""CREATE TABLE IF NOT EXISTS stats (user_id INTEGER PRIMARY KEY, count INTEGER DEFAULT 0)""")
 conn.commit()
@@ -60,7 +61,6 @@ async def safe_edit_photo(call: CallbackQuery, caption: str, reply_markup=None):
         msg = await call.message.answer_photo(photo=PHOTO_URL, caption=caption, reply_markup=reply_markup, parse_mode="HTML")
         msg_storage[call.from_user.id] = msg.message_id
 
-# --- ПРОВЕРКА ПОДПИСКИ ---
 async def is_subscribed(user_id: int) -> bool:
     try:
         member = await bot.get_chat_member(chat_id=CHANNEL_ID, user_id=user_id)
@@ -68,7 +68,6 @@ async def is_subscribed(user_id: int) -> bool:
     except Exception:
         return False
 
-# --- КЛАВИАТУРЫ ---
 def main_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Профит", callback_data="start_profit")]
@@ -93,7 +92,7 @@ async def start(message: Message, state: FSMContext):
     conn.commit()
 
     if not await is_subscribed(uid):
-        return # Молчим
+        return
 
     text = 'Привет, нажми кнопку "Профит" ниже, если хочешь подать заявку на получение 90% от проведённой сделки.'
     msg = await message.answer_photo(photo=PHOTO_URL, caption=text, reply_markup=main_kb())
@@ -116,17 +115,18 @@ async def process_nft_link(message: Message, state: FSMContext):
     uid = message.from_user.id
     link = message.text.strip()
     
-    # ИСПРАВЛЕНИЕ: Теперь бот принимает ссылки, начинающиеся и на http, и на t.me
     if not (link.startswith("http") or link.startswith("t.me")):
-        await message.answer("Неверная форма заявки. Пришлите корректную ссылку (например, начинающуюся с https:// или t.me/).")
+        await message.answer("Неверная форма заявки. Пришлите корректную ссылку.")
         return
 
     await state.update_data(nft_links=link)
     await try_delete(message)
+
+    # Удаляем старое сообщение бота
     try: await bot.delete_message(message.chat.id, msg_storage.get(uid))
     except: pass
 
-    msg = await message.answer_photo(photo=PHOTO_URL, caption="Пришлите скриншот, подтверждающий передачу NFT...", reply_markup=back_kb())
+    msg = await message.answer_photo(photo=PHOTO_URL, caption="Пришлите скриншоты, подтверждающие передачу NFT (можно несколько)...", reply_markup=back_kb())
     msg_storage[uid] = msg.message_id
     await state.set_state(Form.waiting_nft_photo)
 
@@ -134,13 +134,28 @@ async def process_nft_link(message: Message, state: FSMContext):
 async def process_nft_photo(message: Message, state: FSMContext):
     uid = message.from_user.id
     photo_id = message.photo[-1].file_id
-    await state.update_data(nft_photo=photo_id)
+    
+    data = await state.get_data()
+    nft_photos = data.get("nft_photos", [])
+    nft_photos.append(photo_id)
+    await state.update_data(nft_photos=nft_photos)
     
     await try_delete(message)
-    try: await bot.delete_message(message.chat.id, msg_storage.get(uid))
+
+    # Проверяем, не отправляли ли мы уже сообщение с просьбой о фото чата
+    # Если сообщение уже есть, просто обновляем его (чтобы не спамить), иначе создаем новое
+    msg_id = msg_storage.get(uid)
+    if msg_id:
+        try:
+            await bot.edit_message_caption(chat_id=message.chat.id, message_id=msg_id, caption="Пришлите скриншоты чата с мамонтом (можно несколько)...", reply_markup=back_kb())
+            return
+        except Exception:
+            pass # Если не удалось отредактировать (например, сообщение уже другое), создаем новое
+
+    try: await bot.delete_message(message.chat.id, msg_id)
     except: pass
 
-    msg = await message.answer_photo(photo=PHOTO_URL, caption="Пришлите скриншоты чата с мамонтом...", reply_markup=back_kb())
+    msg = await message.answer_photo(photo=PHOTO_URL, caption="Пришлите скриншоты чата с мамонтом (можно несколько)...", reply_markup=back_kb())
     msg_storage[uid] = msg.message_id
     await state.set_state(Form.waiting_chat_photo)
 
@@ -148,10 +163,24 @@ async def process_nft_photo(message: Message, state: FSMContext):
 async def process_chat_photo(message: Message, state: FSMContext):
     uid = message.from_user.id
     photo_id = message.photo[-1].file_id
-    await state.update_data(chat_photo=photo_id)
+    
+    data = await state.get_data()
+    chat_photos = data.get("chat_photos", [])
+    chat_photos.append(photo_id)
+    await state.update_data(chat_photos=chat_photos)
     
     await try_delete(message)
-    try: await bot.delete_message(message.chat.id, msg_storage.get(uid))
+
+    # Аналогично, проверяем, не отправляли ли мы уже сообщение про юзернейм
+    msg_id = msg_storage.get(uid)
+    if msg_id:
+        try:
+            await bot.edit_message_caption(chat_id=message.chat.id, message_id=msg_id, caption="Напишите ваш юзернейм...", reply_markup=back_kb())
+            return
+        except Exception:
+            pass
+
+    try: await bot.delete_message(message.chat.id, msg_id)
     except: pass
 
     msg = await message.answer_photo(photo=PHOTO_URL, caption="Напишите ваш юзернейм...", reply_markup=back_kb())
@@ -168,6 +197,7 @@ async def process_username(message: Message, state: FSMContext):
     
     await state.update_data(username=username)
     await try_delete(message)
+
     try: await bot.delete_message(message.chat.id, msg_storage.get(uid))
     except: pass
 
@@ -187,9 +217,12 @@ async def process_wallet(message: Message, state: FSMContext):
     try: await bot.delete_message(message.chat.id, msg_storage.get(uid))
     except: pass
 
-    cur.execute("""INSERT INTO applications (user_id, username, nft_links, wallet, status, photos) 
-                   VALUES (?, ?, ?, ?, 'new', ?)""", 
-                (uid, data.get('username'), data.get('nft_links'), wallet, f"{data.get('nft_photo')}|{data.get('chat_photo')}"))
+    nft_photos_str = ",".join(data.get("nft_photos", []))
+    chat_photos_str = ",".join(data.get("chat_photos", []))
+
+    cur.execute("""INSERT INTO applications (user_id, username, nft_links, wallet, status, nft_photos, chat_photos) 
+                   VALUES (?, ?, ?, ?, 'new', ?, ?)""", 
+                (uid, data.get('username'), data.get('nft_links'), wallet, nft_photos_str, chat_photos_str))
     conn.commit()
     app_id = cur.lastrowid
 
@@ -203,8 +236,11 @@ async def process_wallet(message: Message, state: FSMContext):
         f"Кошелёк: {wallet}"
     )
     await bot.send_message(OWNER_ID, owner_text, reply_markup=admin_kb(app_id), parse_mode="HTML")
-    await bot.send_photo(OWNER_ID, data.get('nft_photo'), caption="Скриншот передачи NFT")
-    await bot.send_photo(OWNER_ID, data.get('chat_photo'), caption="Скриншот чата с мамонтом")
+    
+    for photo in data.get("nft_photos", []):
+        await bot.send_photo(OWNER_ID, photo)
+    for photo in data.get("chat_photos", []):
+        await bot.send_photo(OWNER_ID, photo)
 
 # --- ОБРАБОТКА ---
 @router.callback_query(F.data.startswith("processed_"))
@@ -258,12 +294,12 @@ async def poisk(message: Message):
         return await message.answer("Формат: /poisk номер_заявки")
     
     app_id = int(parts[1])
-    cur.execute("SELECT username, nft_links, wallet, status FROM applications WHERE id=?", (app_id,))
+    cur.execute("SELECT username, nft_links, wallet, status, nft_photos, chat_photos FROM applications WHERE id=?", (app_id,))
     row = cur.fetchone()
     if not row:
         return await message.answer("Заявка не найдена.")
 
-    username, nft, wallet, status = row
+    username, nft, wallet, status, nft_photos, chat_photos = row
     status_text = "Обработана" if status == "processed" else "Не обработана"
     text = f"Заявка №{app_id}\nЮз: {username}\nNFT: {nft}\nКошелёк: {wallet}\nСтатус: {status_text}"
     
@@ -271,6 +307,14 @@ async def poisk(message: Message):
         await message.answer(text, reply_markup=admin_kb(app_id))
     else:
         await message.answer(text)
+
+    if nft_photos:
+        for photo in nft_photos.split(","):
+            await message.answer_photo(photo)
+    
+    if chat_photos:
+        for photo in chat_photos.split(","):
+            await message.answer_photo(photo)
 
 async def main():
     print("Бот FANG (Профит) запущен...")
